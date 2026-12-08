@@ -1,0 +1,104 @@
+# MP5-Scripts
+
+MATLAB system-identification scripts and experimental datasets for the **MP5** pendulum pitch-control project.
+
+## Directory Layout
+
+```text
+Pendulum experiments/
+├── fit_Bx_horizontal_test.m
+├── Free Oscilations/
+│   ├── fitFixedBlockRingdown.m
+│   ├── fitFixedBlockRingdown_old.m
+│   └── Forsøg_*.csv                  (45 wet pendulum ringdown runs)
+├── Free Osc no Water/
+│   ├── fitFixedBlockRingdown.m       (identical copy for folder auto-detection)
+│   └── Forsøg_*.csv                  (17 dry pendulum ringdown runs)
+└── Voltage experiment/
+    ├── fitMotorKb.m
+    ├── fitMotorInputGain_steadySpeed.m
+    ├── fitMotorInputGain.m
+    ├── fitMotorInputGain_emil.m
+    ├── Forsog_*.csv                  (5 motor step-voltage logs: 8–24 V)
+    └── Forsøg 24v.txt                (raw 24 V serial log)
+```
+
+---
+
+## Scripts and Functions
+
+### 1. Horizontal Rail Damping (`Pendulum experiments/fit_Bx_horizontal_test.m`)
+Estimates horizontal rail translational viscous damping (`Bx`) and constant sliding resistance (`Fc`) from hanging-mass travel-time trials (`1456.6 g` to `2765.5 g` over `0.3855 m`). Computes both a linear steady-speed fit and a nonlinear startup-transient fit, and prints a viscous-vs-constant resistance breakdown.
+- `travelTimeLoss`: Evaluates the sum-of-squared travel-time residuals from the closed-form startup distance equation using `fzero`.
+
+---
+
+### 2. Fixed-Block Pendulum Ringdown (`Pendulum experiments/Free Oscilations/fitFixedBlockRingdown.m`)
+*(An identical copy is kept in `Pendulum experiments/Free Osc no Water/fitFixedBlockRingdown.m` so each dataset folder auto-detects when run directly.)*
+
+Base-MATLAB pipeline (no toolboxes required) that fits the continuous-time state-space matrix `A` (state `[x; x_dot; theta; theta_dot]`) and physical pendulum parameters (`I_min`, `I_0`, `B_theta`, `Y`, `x0`, `x_pivot`, and per-session angle offsets) across fixed-position ringdown tests, accounting for position-dependent inertia `I(x) = I_min + m_b*(x - x_pivot)^2`, with leave-group-out cross-validation, 95% confidence intervals, and diagnostic plots.
+
+- **Data loading & windowing:**
+  - `parseReleaseFilename`: Parses both wet (`Forsøg_<trial>.<pos>mm.csv`) and dry (`Forsøg_<pos>[mm]_<trial>.csv`) filename conventions.
+  - `hasValidRingdownPositions`: Checks whether a folder contains at least two distinct ringdown block positions.
+  - `loadReleaseFolder`: Loads CSV traces, handles concatenated runs, prefers measured encoder `x` when valid, and groups runs into sessions.
+  - `detectReleaseAndWindows`: Detects release/first-peak start times and extracts fitting windows.
+  - `findLocalExtremaAfter`: Finds local turnaround peaks after a specified start time.
+- **Pipeline & diagnostics:**
+  - `fitReleaseFolder`: Orchestrates loading, per-position diagnostics, joint physical fitting, uncertainty propagation, cross-validation, reporting, and plotting.
+  - `fitPerPositionDiagnostics`: Independently estimates `(d, w, theta_eq)` per block position for comparison against the joint model.
+  - `perPosLoss`: QR-projected per-position damped-sinusoid least-squares loss.
+  - `printSummary`: Prints estimated `A`, physical parameters with 95% confidence intervals, and cross-validation metrics.
+  - `plotDiagnostics`: Generates per-position fits, residuals, equilibrium curvature, and inertia/frequency trend figures.
+- **Joint physical model & optimization:**
+  - `fitJointPhysicalModel`: Runs multi-start Levenberg–Marquardt optimization (with optional Huber IRLS weighting) to fit the joint physical model.
+  - `estimateInitialEquilibrium`: Estimates initial `(Y, x0, session offsets)` from per-position equilibrium angles via `atan2` geometry.
+  - `packParameters` / `unpackParameters`: Maps constrained physical parameters (`I_min`, `B_theta`, `Y`, `x0`, `x_pivot`, `offs`) to and from an unconstrained optimization vector.
+  - `solveJointLM`: Executes optimization, optionally computes parameter covariance/CIs, and propagates uncertainties.
+  - `runLevenbergMarquardt`: Custom damped Gauss-Newton / Levenberg–Marquardt solver with finite-difference Jacobians.
+  - `evalModelResiduals`: Evaluates joint-model predicted angles and weighted residuals across all runs.
+  - `computeRunWeights` / `applyPerSampleWeights`: Computes uniform or per-position balanced run weights and applies IRLS sample weights.
+- **Uncertainty & cross-validation:**
+  - `computePhysicalCI`: Estimates parameter covariance and 95% confidence intervals via numerical Jacobian QR decomposition.
+  - `evalPhysicalResiduals`: Wrapper returning unweighted physical residuals for Jacobian estimation.
+  - `propagateLinearizedCI`: Propagates physical parameter covariance to `I_0`, `A(4,1)`, `A(4,3)`, and `A(4,4)`.
+  - `runCrossValidationSuite`: Runs leave-one-position-out and/or leave-one-trial-out cross-validation.
+  - `runLeaveGroupOutCV`: Performs group-holdout refits and computes out-of-sample RMSE metrics.
+
+---
+
+### 3. Legacy Fixed-Block Ringdown (`Pendulum experiments/Free Oscilations/fitFixedBlockRingdown_old.m`)
+Earlier ringdown script that fits a single shared decay rate `d` and natural frequency `w` across all block positions (assuming constant `I_0`) to estimate `A`, `I_0`, and `B_theta`.
+- `fitReleaseFolder`: Loads CSV files, runs a grid search followed by `fminsearch`, and prints `A` and physical estimates.
+- `releaseLoss`: QR-projected least-squares loss eliminating per-run transient coefficients.
+- `plotReleaseFits`: Plots measured vs. fitted sensor angles and residuals for each position.
+
+---
+
+### 4. Motor Back-EMF, Torque Constant & Startup Inertia (`Pendulum experiments/Voltage experiment/fitMotorKb.m`)
+Primary base-MATLAB motor identification script. Extracts steady-state velocity plateaus (`>= 90%` of peak speed) across `8 V`–`24 V` stroke logs to identify back-EMF/torque constant `K_b`, total damping `B_tot`, startup time constant `tau`, effective translational mass `m_eff` (and reflected rotor/screw inertia `J_m`), and state-space entries `A(2,2)` and `B`.
+- `longestTrueRun`: Finds the longest contiguous plateau interval exceeding the peak-speed fraction threshold.
+- `startupLoss`: Computes sum-of-squared startup/plateau position residuals to fit the shared time constant `tau`.
+
+---
+
+### 5. Motor Force Gain — Steady-Speed Window (`Pendulum experiments/Voltage experiment/fitMotorInputGain_steadySpeed.m`)
+Estimates motor force gain `k_F`, equivalent `k_b`, electrical/total damping, and `A(2,2)`/`B` over a fixed steady-speed window (`steadyWindowSec`), evaluating both roots of the steady-speed quadratic equation and plotting fits and residuals.
+- `gainFromSpeed`: Solves for the lower and upper steady-speed force-gain roots of `R*c*k_F^2 - k_F + B_x*c = 0`.
+- `readMotorLog`: Fallback parser for raw `.txt` serial logs when CSV files are absent.
+
+---
+
+### 6. Motor Startup Gain — Early Variants (`fitMotorInputGain.m` & `fitMotorInputGain_emil.m`)
+- **`fitMotorInputGain.m`**: Earlier startup-window (`0–100 ms`) linear estimator for `k_b` and `B` that projects out per-stroke initial velocity `v0*t` (neglecting damping and reflected rotor inertia).
+  - `readMotorLog`: Fallback parser for raw `.txt` serial logs.
+- **`fitMotorInputGain_emil.m`**: Variant of `fitMotorInputGain.m` adding per-run measured-vs-fitted displacement plots and RMSE diagnostics over the `0–100 ms` startup window.
+  - `readMotorLog`: Fallback parser for raw `.txt` serial logs.
+
+---
+
+## Experimental Datasets
+
+- **`Pendulum experiments/Free Oscilations/*.csv`** (45 files): In-water fixed-block pendulum ringdown runs at positions `-78 mm`, `-42 mm`, `0 mm`, `+32 mm`, `+64 mm`, `+65 mm`, `+112 mm`, `+115 mm`, and `+198 mm` (5 trials each).
+- **`Pendulum experiments/Free Osc no Water/*.csv`** (17 files): Dry (no-water) pendulum ringdown runs at `-76.5 mm` (5 trials), `0 mm` (5 trials), `+198 mm` (5 trials), plus `Forsøg_001.csv` and `Forsøg_002.csv`.
+- **`Pendulum experiments/Voltage experiment/`** (5 CSV files + `Forsøg 24v.txt`): Motor step-voltage stroke tests at `8 V`, `12 V`, `16 V`, `20 V`, and `24 V`.

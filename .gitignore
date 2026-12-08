@@ -1,0 +1,10 @@
+# Local workspace / report notes (not part of MP5-Scripts)
+report_review_checklist.md
+AGENTS.md
+.agents/
+
+# MATLAB & OS temporary files
+*.asv
+*.autosave
+.DS_Store
+Thumbs.db
