@@ -15,10 +15,10 @@ Pendulum experiments/
 │   ├── fitFixedBlockRingdown.m       (identical copy for folder auto-detection)
 │   └── Forsøg_*.csv                  (17 dry pendulum ringdown runs)
 └── Voltage experiment/
-    ├── fitMotorKb.m
-    ├── fitMotorInputGain_steadySpeed.m
-    ├── fitMotorInputGain.m
-    ├── fitMotorInputGain_emil.m
+    ├── fitMotorKb.m                  (Main script, USE THIS)
+    ├── fitMotorInputGain_steadySpeed.m (Old incorrect version)
+    ├── fitMotorInputGain.m           (Old incorrect version)
+    ├── fitMotorInputGain_emil.m      (Old incorrect version)
     ├── Forsog_*.csv                  (5 motor step-voltage logs: 8–24 V)
     └── Forsøg 24v.txt                (raw 24 V serial log)
 ```
