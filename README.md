@@ -28,8 +28,9 @@ Pendulum experiments/
 ## Scripts and Functions
 
 ### 1. Horizontal Rail Damping (`Pendulum experiments/fit_Bx_horizontal_test.m`)
-Estimates horizontal rail translational viscous damping (`Bx`) and constant sliding resistance (`Fc`) from hanging-mass travel-time trials (`1456.6 g` to `2765.5 g` over `0.3855 m`). Computes both a linear steady-speed fit and a nonlinear startup-transient fit, and prints a viscous-vs-constant resistance breakdown.
-- `travelTimeLoss`: Evaluates the sum-of-squared travel-time residuals from the closed-form startup distance equation using `fzero`.
+Estimates horizontal rail translational viscous damping (`Bx`) and constant sliding resistance (`Fc`) from hanging-mass travel-time trials (`1456.6 g` to `2765.5 g` over `0.3855 m`). Computes the preliminary linear steady-speed fit, the full nonlinear startup-transient fit (`Bx + Fc`), and a pure-viscous (`Fc = 0`) baseline comparison; prints a viscous-vs-constant resistance breakdown; plots a two-panel travel-time fit and residuals figure; and exports `Pendulum experiments/translational_damping_fit.pdf`.
+- `predictTravelTimes`: Computes closed-form startup travel times for given `(Bx, Fc)` via `fzero`.
+- `travelTimeLoss`: Evaluates the sum-of-squared travel-time residuals across all 15 runs (supports both 2-parameter `Bx + Fc` and 1-parameter `Fc = 0` fits).
 
 ---
 
