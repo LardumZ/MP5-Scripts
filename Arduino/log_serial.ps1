@@ -56,6 +56,7 @@ function New-CsvLogger {
         Path   = $path
         Writer = $sw
         Rows   = 0
+        T0Ms   = $null
     }
 }
 
@@ -171,6 +172,17 @@ try {
                 if ($line.StartsWith("DATA,")) {
                     if ($logging -and $null -ne $logger) {
                         $csvLine = $line.Substring(5)
+                        $parts   = $csvLine.Split(',')
+                        if ($parts.Length -ge 1) {
+                            $tVal = [long]0
+                            if ([long]::TryParse($parts[0], [ref]$tVal)) {
+                                if ($null -eq $logger.T0Ms) {
+                                    $logger.T0Ms = $tVal
+                                }
+                                $parts[0] = ($tVal - $logger.T0Ms).ToString($inv)
+                                $csvLine  = [string]::Join(',', $parts)
+                            }
+                        }
                         $logger.Writer.WriteLine($csvLine)
                         $logger.Rows++
                         if (($logger.Rows % 50) -eq 0) {
@@ -179,7 +191,6 @@ try {
 
                         # Track quick stats during automated step test
                         if ($null -ne $activeTest -and $activeTest.StepSent) {
-                            $parts = $csvLine.Split(',')
                             if ($parts.Length -ge 4) {
                                 $th = 0.0
                                 $xm = 0.0
