@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+</head>
+<body class="bg-transparent text-[var(--foreground)] antialiased p-0 m-0">
+  <div class="py-2 space-y-2.5 min-w-0">
+    <!-- Interactive test bar -->
+    <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--card-border)] text-xs">
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="font-medium text-[var(--muted-foreground)]">Simulate press:</span>
+        <button id="btn-sw1" type="button"
+          class="px-2.5 py-1 rounded border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] hover:opacity-90 cursor-pointer font-mono transition">
+          SW1 (+x / Pin 2): OPEN
+        </button>
+        <button id="btn-sw2" type="button"
+          class="px-2.5 py-1 rounded border border-[var(--border)] bg-[var(--card)] text-[var(--foreground)] hover:opacity-90 cursor-pointer font-mono transition">
+          SW2 (-x / Pin 3): OPEN
+        </button>
+      </div>
+      <div class="flex items-center gap-3 font-mono text-xs">
+        <span>Pin 2: <strong id="state-p2" class="text-[var(--muted-foreground)]">LOW (0V)</strong></span>
+        <span>Pin 3: <strong id="state-p3" class="text-[var(--muted-foreground)]">LOW (0V)</strong></span>
+      </div>
+    </div>
+
+    <!-- Breadboard SVG -->
+    <div class="w-full overflow-x-auto">
+      <svg id="bb-svg" viewBox="0 0 760 355" class="w-full min-w-[600px] h-auto select-none" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <filter id="shadow" x="-5%" y="-5%" width="110%" height="110%">
+            <feDropShadow dx="0" dy="2" stdDeviation="2" flood-opacity="0.18"/>
+          </filter>
+        </defs>
+
+        <!-- ===== ARDUINO MEGA 2560 BLOCK (Left) ===== -->
+        <rect x="12" y="24" width="142" height="298" rx="10" fill="#155e75" stroke="#0e7490" stroke-width="2" filter="url(#shadow)"/>
+        <text x="83" y="50" text-anchor="middle" fill="#ffffff" font-size="13" font-weight="700">Arduino Mega</text>
+        <text x="83" y="66" text-anchor="middle" fill="#cffafe" font-size="11">2560</text>
+
+        <!-- Arduino header pins -->
+        <!-- 5V -->
+        <rect x="122" y="88" width="24" height="18" rx="3" fill="#0f172a"/>
+        <circle cx="134" cy="97" r="4" fill="#ef4444"/>
+        <text x="115" y="101" text-anchor="end" fill="#fecaca" font-size="12" font-family="monospace" font-weight="700">5V</text>
+
+        <!-- GND -->
+        <rect x="122" y="118" width="24" height="18" rx="3" fill="#0f172a"/>
+        <circle cx="134" cy="127" r="4" fill="#60a5fa"/>
+        <text x="115" y="131" text-anchor="end" fill="#bfdbfe" font-size="12" font-family="monospace" font-weight="700">GND</text>
+
+        <!-- Pin 2 -->
+        <rect x="122" y="198" width="24" height="18" rx="3" fill="#0f172a"/>
+        <circle id="led-p2" cx="134" cy="207" r="4.5" fill="#f59e0b"/>
+        <text x="115" y="211" text-anchor="end" fill="#fde68a" font-size="12" font-family="monospace" font-weight="700">D2 (INT)</text>
+
+        <!-- Pin 3 -->
+        <rect x="122" y="242" width="24" height="18" rx="3" fill="#0f172a"/>
+        <circle id="led-p3" cx="134" cy="251" r="4.5" fill="#22c55e"/>
+        <text x="115" y="255" text-anchor="end" fill="#bbf7d0" font-size="12" font-family="monospace" font-weight="700">D3 (INT)</text>
+
+        <!-- Legend inside Arduino -->
+        <text x="24" y="294" fill="#e0f2fe" font-size="11">2× 10 kΩ pull-down</text>
+        <text x="24" y="310" fill="#a5f3fc" font-size="11">LOW=off, HIGH=hit</text>
+
+        <!-- ===== BREADBOARD BODY ===== -->
+        <rect x="194" y="54" width="550" height="236" rx="8" fill="#f8fafc" stroke="#94a3b8" stroke-width="2" filter="url(#shadow)"/>
+
+        <!-- Top Power Rails -->
+        <line x1="214" y1="74" x2="726" y2="74" stroke="#ef4444" stroke-width="2.2" opacity="0.85"/>
+        <text x="204" y="88" fill="#dc2626" font-size="13" font-weight="700">+</text>
+        <line x1="214" y1="116" x2="726" y2="116" stroke="#2563eb" stroke-width="2.2" opacity="0.85"/>
+        <text x="204" y="111" fill="#2563eb" font-size="14" font-weight="700">−</text>
+
+        <!-- Center divider groove -->
+        <rect x="206" y="258" width="526" height="12" rx="3" fill="#e2e8f0" stroke="#cbd5e1" stroke-width="1"/>
+        <text x="469" y="268" text-anchor="middle" fill="#64748b" font-size="10" font-family="monospace">CENTER DIVIDER (isolated above / below)</text>
+
+        <!-- Row labels a-e -->
+        <g font-family="monospace" font-size="11" fill="#475569" font-weight="700">
+          <text x="203" y="147">a</text>
+          <text x="203" y="169">b</text>
+          <text x="203" y="191">c</text>
+          <text x="203" y="213">d</text>
+          <text x="203" y="235">e</text>
+        </g>
+
+        <!-- Highlight active columns: Col 6 (x=342) and Col 16 (x=582) -->
+        <rect id="col6-hi" x="331" y="132" width="22" height="114" rx="5" fill="#fef3c7" stroke="#f59e0b" stroke-width="1.5" opacity="0.85"/>
+        <rect id="col16-hi" x="571" y="132" width="22" height="114" rx="5" fill="#dcfce7" stroke="#22c55e" stroke-width="1.5" opacity="0.85"/>
+
+        <!-- Breadboard holes generated cleanly via JS -->
+        <g id="bb-holes"></g>
+
+        <!-- Column numbers -->
+        <g font-family="monospace" font-size="11" fill="#475569" text-anchor="middle">
+          <text x="246" y="253">2</text>
+          <text x="342" y="253" fill="#b45309" font-weight="700">6</text>
+          <text x="462" y="253">11</text>
+          <text x="582" y="253" fill="#15803d" font-weight="700">16</text>
+          <text x="702" y="253">21</text>
+        </g>
+
+        <!-- ===== POWER WIRES (Arduino -> Rails) ===== -->
+        <!-- 5V -> Red Rail -->
+        <path d="M 134 97 L 170 97 L 170 84 L 222 84" fill="none" stroke="#dc2626" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+        <circle cx="222" cy="84" r="4" fill="#dc2626"/>
+
+        <!-- GND -> Blue Rail -->
+        <path d="M 134 127 L 178 127 L 178 106 L 222 106" fill="none" stroke="#2563eb" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+        <circle cx="222" cy="106" r="4" fill="#2563eb"/>
+
+        <!-- ===== RESISTOR 1: 10 kOhm (Col 6 row a -> GND rail) ===== -->
+        <!-- Leads -->
+        <line x1="342" y1="106" x2="342" y2="143" stroke="#64748b" stroke-width="2.5"/>
+        <circle cx="342" cy="106" r="3.5" fill="#2563eb"/>
+        <circle cx="342" cy="143" r="3.5" fill="#475569"/>
+        <!-- Body (Brown-Black-Orange-Gold) -->
+        <rect x="335" y="112" width="14" height="25" rx="4" fill="#e7d3a7" stroke="#92400e" stroke-width="1"/>
+        <rect x="335.5" y="115" width="13" height="3" fill="#78350f"/> <!-- Brown (1) -->
+        <rect x="335.5" y="120" width="13" height="3" fill="#111827"/> <!-- Black (0) -->
+        <rect x="335.5" y="125" width="13" height="3" fill="#f97316"/> <!-- Orange (x1k) -->
+        <rect x="335.5" y="131" width="13" height="2.5" fill="#eab308"/> <!-- Gold (5%) -->
+        <text x="355" y="129" fill="#334155" font-size="11" font-weight="700">10 kΩ</text>
+
+        <!-- ===== RESISTOR 2: 10 kOhm (Col 16 row a -> GND rail) ===== -->
+        <line x1="582" y1="106" x2="582" y2="143" stroke="#64748b" stroke-width="2.5"/>
+        <circle cx="582" cy="106" r="3.5" fill="#2563eb"/>
+        <circle cx="582" cy="143" r="3.5" fill="#475569"/>
+        <rect x="575" y="112" width="14" height="25" rx="4" fill="#e7d3a7" stroke="#92400e" stroke-width="1"/>
+        <rect x="575.5" y="115" width="13" height="3" fill="#78350f"/>
+        <rect x="575.5" y="120" width="13" height="3" fill="#111827"/>
+        <rect x="575.5" y="125" width="13" height="3" fill="#f97316"/>
+        <rect x="575.5" y="131" width="13" height="2.5" fill="#eab308"/>
+        <text x="595" y="129" fill="#334155" font-size="11" font-weight="700">10 kΩ</text>
+
+        <!-- ===== SIGNAL WIRES (Col 6 -> Pin 2, Col 16 -> Pin 3) ===== -->
+        <!-- Col 6 row c (342, 187) -> Pin 2 (134, 207) -->
+        <path id="wire-p2" d="M 342 187 L 260 187 L 260 207 L 134 207" fill="none" stroke="#d97706" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+        <circle cx="342" cy="187" r="4" fill="#d97706"/>
+
+        <!-- Col 16 row d (582, 209) -> Pin 3 (134, 251) -->
+        <path id="wire-p3" d="M 582 209 L 470 209 L 470 280 L 178 280 L 178 251 L 134 251" fill="none" stroke="#16a34a" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+        <circle cx="582" cy="209" r="4" fill="#16a34a"/>
+
+        <!-- ===== LIMIT SWITCH 1 (Top Center-Left) ===== -->
+        <g id="sw1-group" class="cursor-pointer">
+          <rect x="278" y="8" width="154" height="38" rx="6" fill="#1e293b" stroke="#f59e0b" stroke-width="2"/>
+          <text x="355" y="23" text-anchor="middle" fill="#fde68a" font-size="12" font-weight="700">Limit Switch 1 (+x)</text>
+          <text x="308" y="39" text-anchor="middle" fill="#fca5a5" font-size="11" font-family="monospace">COM</text>
+          <text x="400" y="39" text-anchor="middle" fill="#fde68a" font-size="11" font-family="monospace">NO</text>
+          <!-- Switch symbol -->
+          <circle cx="332" cy="35" r="2.5" fill="#fff"/>
+          <circle cx="376" cy="35" r="2.5" fill="#fff"/>
+          <line id="sw1-lever" x1="332" y1="35" x2="372" y2="27" stroke="#f59e0b" stroke-width="2.5" stroke-linecap="round"/>
+        </g>
+        <!-- SW1 COM -> +5V rail (308,46 -> 308,84) -->
+        <path d="M 308 46 L 308 84" fill="none" stroke="#dc2626" stroke-width="3" stroke-linecap="round"/>
+        <circle cx="308" cy="84" r="4" fill="#dc2626"/>
+        <!-- SW1 NO -> Col 6 row e (400,46 -> 400,231 -> 342,231) -->
+        <path d="M 400 46 L 400 231 L 342 231" fill="none" stroke="#f59e0b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+        <circle cx="342" cy="231" r="4" fill="#f59e0b"/>
+
+        <!-- ===== LIMIT SWITCH 2 (Top Right) ===== -->
+        <g id="sw2-group" class="cursor-pointer">
+          <rect x="518" y="8" width="154" height="38" rx="6" fill="#1e293b" stroke="#22c55e" stroke-width="2"/>
+          <text x="595" y="23" text-anchor="middle" fill="#bbf7d0" font-size="12" font-weight="700">Limit Switch 2 (−x)</text>
+          <text x="548" y="39" text-anchor="middle" fill="#fca5a5" font-size="11" font-family="monospace">COM</text>
+          <text x="640" y="39" text-anchor="middle" fill="#bbf7d0" font-size="11" font-family="monospace">NO</text>
+          <circle cx="572" cy="35" r="2.5" fill="#fff"/>
+          <circle cx="616" cy="35" r="2.5" fill="#fff"/>
+          <line id="sw2-lever" x1="572" y1="35" x2="612" y2="27" stroke="#22c55e" stroke-width="2.5" stroke-linecap="round"/>
+        </g>
+        <!-- SW2 COM -> +5V rail (548,46 -> 548,84) -->
+        <path d="M 548 46 L 548 84" fill="none" stroke="#dc2626" stroke-width="3" stroke-linecap="round"/>
+        <circle cx="548" cy="84" r="4" fill="#dc2626"/>
+        <!-- SW2 NO -> Col 16 row e (640,46 -> 640,231 -> 582,231) -->
+        <path d="M 640 46 L 640 231 L 582 231" fill="none" stroke="#22c55e" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+        <circle cx="582" cy="231" r="4" fill="#22c55e"/>
+
+        <!-- Footer caption inside SVG -->
+        <text x="469" y="316" text-anchor="middle" fill="var(--muted-foreground)" font-size="12">
+          Columns 6 and 16 are isolated: each switch has its own 10 kΩ pull-down to GND and its own Arduino pin (D2 / D3).
+        </text>
+        <text x="469" y="336" text-anchor="middle" fill="var(--muted-foreground)" font-size="11">
+          Optional noise filter: add a 100 nF ceramic capacitor from Col 6 → GND and Col 16 → GND if motor PWM causes false triggers.
+        </text>
+      </svg>
+    </div>
+  </div>
+
+  <script>
+    // Draw breadboard holes (21 columns, top rails + rows a-e)
+    const holesGroup = document.getElementById('bb-holes');
+    const NS = 'http://www.w3.org/2000/svg';
+    function addHole(cx, cy, r = 2.6) {
+      const c = document.createElementNS(NS, 'circle');
+      c.setAttribute('cx', cx);
+      c.setAttribute('cy', cy);
+      c.setAttribute('r', r);
+      c.setAttribute('fill', '#334155');
+      holesGroup.appendChild(c);
+    }
+    for (let col = 1; col <= 21; col++) {
+      const x = 222 + (col - 1) * 24;
+      // +5V rail (y=84) and GND rail (y=106)
+      addHole(x, 84, 2.7);
+      addHole(x, 106, 2.7);
+      // Rows a..e
+      for (let row = 0; row < 5; row++) {
+        addHole(x, 143 + row * 22, 2.6);
+      }
+    }
+
+    // Interactive toggle logic
+    let sw1 = false, sw2 = false;
+    const btn1 = document.getElementById('btn-sw1');
+    const btn2 = document.getElementById('btn-sw2');
+    const st2  = document.getElementById('state-p2');
+    const st3  = document.getElementById('state-p3');
+    const lev1 = document.getElementById('sw1-lever');
+    const lev2 = document.getElementById('sw2-lever');
+    const led2 = document.getElementById('led-p2');
+    const led3 = document.getElementById('led-p3');
+    const col6 = document.getElementById('col6-hi');
+    const col16 = document.getElementById('col16-hi');
+
+    function render() {
+      btn1.textContent = sw1 ? 'SW1 (+x / Pin 2): PRESSED' : 'SW1 (+x / Pin 2): OPEN';
+      btn2.textContent = sw2 ? 'SW2 (-x / Pin 3): PRESSED' : 'SW2 (-x / Pin 3): OPEN';
+
+      st2.textContent = sw1 ? 'HIGH (5V)' : 'LOW (0V)';
+      st2.style.color = sw1 ? '#f59e0b' : 'var(--muted-foreground)';
+      lev1.setAttribute('y2', sw1 ? '35' : '27');
+      led2.setAttribute('r', sw1 ? '6.5' : '4.5');
+      col6.setAttribute('fill', sw1 ? '#fde68a' : '#fef3c7');
+
+      st3.textContent = sw2 ? 'HIGH (5V)' : 'LOW (0V)';
+      st3.style.color = sw2 ? '#22c55e' : 'var(--muted-foreground)';
+      lev2.setAttribute('y2', sw2 ? '35' : '27');
+      led3.setAttribute('r', sw2 ? '6.5' : '4.5');
+      col16.setAttribute('fill', sw2 ? '#86efac' : '#dcfce7');
+    }
+
+    btn1.addEventListener('click', () => { sw1 = !sw1; render(); });
+    btn2.addEventListener('click', () => { sw2 = !sw2; render(); });
+    document.getElementById('sw1-group').addEventListener('click', () => { sw1 = !sw1; render(); });
+    document.getElementById('sw2-group').addEventListener('click', () => { sw2 = !sw2; render(); });
+    render();
+  </script>
+</body>
+</html>
