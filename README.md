@@ -9,11 +9,13 @@ Arduino/
 ├── design_pid.py                          (Python 2-DOF PI-D design, Ch. 5 tables & plot generator)
 ├── figures/                               (9 generated 300-DPI Chapter 5 PNG figures)
 ├── limit_switch_breadboard.html           (Interactive breadboard diagram for future D2/D3 split)
-├── log_serial.ps1                         (Interactive 115200-baud serial terminal & CSV logger)
+├── log_serial.ps1                         (Windows PowerShell 115200-baud serial terminal & CSV logger)
+├── log_serial.py                          (Cross-platform Python/pyserial serial terminal & CSV logger)
 └── mp5_pid_controller/
     └── mp5_pid_controller.ino             (Arduino Mega 2560 100 Hz Ch. 5.1 PID + SSI encoder firmware)
 Pendulum experiments/
 ├── fit_Bx_horizontal_test.m
+├── pid_*.csv                         (10 closed-loop PID step-response runs: 8 deg & 16 deg)
 ├── Free Oscilations/
 │   ├── fitFixedBlockRingdown.m
 │   ├── fitFixedBlockRingdown_old.m
@@ -109,6 +111,7 @@ Estimates motor force gain `k_F`, equivalent `k_b`, electrical/total damping, an
 - **`Arduino/design_pid.py`**: Pure-Python (stdlib-only) discrete 2-DOF PI-D controller design (`Ts = 10 ms`, `100 Hz`), nonlinear verification (saturation, 10-bit ADC quantization + noise, `±0.83 V` Coulomb friction, torque disturbance, and unmodeled inertial-coupling zeros), full Chapter 5.1/5.3 numerical tables (`--no-plots` supported), and optional 300-DPI `matplotlib` figure export into `Arduino/figures/` (9 PNGs matching Overleaf's Chapter 5 filenames).
 - **`Arduino/mp5_pid_controller/mp5_pid_controller.ino`**: Complete Arduino Mega 2560 firmware implementing the standard Chapter 5.1 / 5.3.2 / `pendulumPID.m` 100 Hz discrete 1-DOF PID control law (`Kp=32.0`, `Ki=1.0`, `Kd=0.0`, `Tf=0.10 s`, conditional integration anti-windup, live `p <kp> <ki> <kd> [tf]` tuning), 16 kHz Timer1 Fast PWM (`Pin 11`), `DIR` (`Pin 8`), bit-banged 3-wire SSI for the 12-bit Broadcom AEAT-9012-S06 magnetic encoder (`CS=53, DO=50, CLK=52`) with multi-turn unwrapping, averaged `A1` potentiometer readout with interactive calibration & CRC-protected EEPROM persistence, hardware limit-switch ISR safety (`Pin 2` shared now, 1-line `#define` upgrade to dual `Pin 2`/`Pin 3`), and a 115200-baud UI-ready Serial command/CSV telemetry protocol.
 - **`Arduino/log_serial.ps1`**: Zero-dependency PowerShell 5.1 interactive serial terminal and CSV telemetry logger (`COM4 @ 115200` default, optional `-FF <V>`) with logging OFF by default (`t 0` on boot), an automated `test <angle_deg> [sec] [label] [ff=<V>]` step-response command (0.5 s baseline + step + auto-stop + peak/final summary), and manual `log on [label]` / `log off` / `count` / `quit` local commands.
+- **`Arduino/log_serial.py`**: Cross-platform Python (`pyserial`) replacement for `log_serial.ps1` supporting Linux/Ubuntu (`/dev/ttyACM*`, `/dev/ttyUSB*`), macOS, and Windows with automatic Arduino port detection (`--list-ports`, `--port`, `--ff`, `--echo-data`) and the same interactive commands (`test`, `log on/off`, `count`, `quit`).
 - **`Arduino/limit_switch_breadboard.html`**: Interactive breadboard wiring diagram for the planned future upgrade to split the two limit switches onto independent `Pin 2` (`+x`) and `Pin 3` (`-x`) `10 kΩ` pull-down channels.
 
 ---
@@ -118,3 +121,4 @@ Estimates motor force gain `k_F`, equivalent `k_b`, electrical/total damping, an
 - **`Pendulum experiments/Free Oscilations/*.csv`** (45 files): In-water fixed-block pendulum ringdown runs at positions `-78 mm`, `-42 mm`, `0 mm`, `+32 mm`, `+64 mm`, `+65 mm`, `+112 mm`, `+115 mm`, and `+198 mm` (5 trials each).
 - **`Pendulum experiments/Free Osc no Water/*.csv`** (12 files): Dry (no-water) pendulum ringdown runs at `0 mm` (5 trials) and `+198 mm` (5 trials), plus `Forsøg_001.csv` and `Forsøg_002.csv`.
 - **`Pendulum experiments/Voltage experiment/`** (5 CSV files + `Forsøg 24v.txt`): Motor step-voltage stroke tests at `8 V`, `12 V`, `16 V`, `20 V`, and `24 V`.
+- **`Pendulum experiments/pid_*.csv`** (10 files): Closed-loop Arduino PID step-response logs (`pid_8deg_1..5` and `pid_16deg_1..5`).
