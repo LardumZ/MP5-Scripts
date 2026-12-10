@@ -8,10 +8,11 @@
     lines to timestamped CSV files in `Pendulum experiments\` only when logging or a step test is active.
 
     Local commands (not sent directly as raw Arduino commands):
-      test <deg> [sec] [label] : Run an automated step test at <deg> (default 15 s):
-                                 starts CSV logging (`t 1`), captures 0.5 s baseline, sends `r <deg>`,
-                                 logs for [sec] seconds, then stops motor (`s`), disables telemetry (`t 0`),
-                                 closes the CSV, and prints a quick summary. Type `s` to abort early.
+      test <deg> [sec] [label] [ff=<V>] : Run an automated step test at <deg> (default 15 s):
+                                 optionally sets stiction feedforward (`ff <V>`), starts CSV logging (`t 1`),
+                                 captures 0.5 s baseline, sends `r <deg>`, logs for [sec] seconds, then stops
+                                 motor (`s`), disables telemetry (`t 0`), closes the CSV, and prints a summary.
+                                 Type `s` to abort early.
       log on [label]           : Start manual CSV logging (`t 1`) to a new timestamped file
       log off                  : Stop manual CSV logging (`t 0`) and close the CSV file
       count                    : Show logging status and rows saved in the current file
@@ -19,13 +20,14 @@
 
 .EXAMPLE
     .\Arduino\log_serial.ps1
-    .\Arduino\log_serial.ps1 -Port COM4 -EchoData
+    .\Arduino\log_serial.ps1 -Port COM4 -FF 0.8 -EchoData
 #>
 param(
     [string]$Port     = "COM4",
     [int]$Baud        = 115200,
     [string]$OutDir   = "",
     [string]$Label    = "pid_test",
+    [double]$FF       = -1.0,
     [switch]$EchoData
 )
 
@@ -132,8 +134,17 @@ try {
         Start-Sleep -Milliseconds 10
     }
     $sp.Write("t 0`n")
+    if ($FF -ge 0.0) {
+        if ($FF -le 5.0) {
+            $ffStr = $FF.ToString("0.###", $inv)
+            $sp.Write("ff $ffStr`n")
+            Write-Host "Applied startup feedforward: ff $ffStr V" -ForegroundColor Green
+        } else {
+            Write-Host "Warning: -FF must be between 0 and 5 V (ignored: $FF)." -ForegroundColor Yellow
+        }
+    }
 
-    Write-Host "Local commands: test <deg> [sec] [label] | log on [label] | log off | count | quit" -ForegroundColor DarkGray
+    Write-Host "Local commands: test <deg> [sec] [label] [ff=<V>] | log on [label] | log off | count | quit" -ForegroundColor DarkGray
     Write-Host "Arduino cmds  : z, r <deg>, s, clear, status, p <kp> <ki> <kd> [tf], ff <V>, c0, c1 <deg>, save" -ForegroundColor DarkGray
     Write-Host ""
 
@@ -295,23 +306,52 @@ try {
                     }
                 } elseif ($cmdLower -eq "test" -or $cmdLower.StartsWith("test ")) {
                     $tokens = $cmd.Split([char[]]@(' ', "`t"), [System.StringSplitOptions]::RemoveEmptyEntries)
-                    if ($tokens.Length -lt 2) {
-                        Write-Host "[LOCAL] Usage: test <angle_deg> [duration_sec=15] [label]" -ForegroundColor Yellow
+                    $posArgs = New-Object System.Collections.Generic.List[string]
+                    $ffOpt   = $null
+                    $ffErr   = $false
+
+                    for ($i = 1; $i -lt $tokens.Length; $i++) {
+                        $tok = $tokens[$i]
+                        if ($tok.ToLowerInvariant().StartsWith("ff=")) {
+                            $ffRaw = $tok.Substring(3)
+                            $ffVal = 0.0
+                            if ([double]::TryParse($ffRaw, [System.Globalization.NumberStyles]::Float, $inv, [ref]$ffVal) -and $ffVal -ge 0.0 -and $ffVal -le 5.0) {
+                                $ffOpt = $ffVal
+                            } else {
+                                Write-Host "[LOCAL] Invalid ff value '$ffRaw' (must be 0..5 V)." -ForegroundColor Red
+                                $ffErr = $true
+                            }
+                        } else {
+                            $posArgs.Add($tok)
+                        }
+                    }
+
+                    if ($ffErr) {
+                        # Error already printed
+                    } elseif ($posArgs.Count -lt 1) {
+                        Write-Host "[LOCAL] Usage: test <angle_deg> [duration_sec=15] [label] [ff=<0..5V>]" -ForegroundColor Yellow
                     } else {
                         $angleVal = 0.0
                         $durVal   = 15.0
-                        $okAngle  = [double]::TryParse($tokens[1], [System.Globalization.NumberStyles]::Float, $inv, [ref]$angleVal)
+                        $okAngle  = [double]::TryParse($posArgs[0], [System.Globalization.NumberStyles]::Float, $inv, [ref]$angleVal)
                         $okDur    = $true
-                        if ($tokens.Length -ge 3) {
-                            $okDur = [double]::TryParse($tokens[2], [System.Globalization.NumberStyles]::Float, $inv, [ref]$durVal)
+                        if ($posArgs.Count -ge 2) {
+                            $okDur = [double]::TryParse($posArgs[1], [System.Globalization.NumberStyles]::Float, $inv, [ref]$durVal)
                         }
 
                         if (-not $okAngle -or [Math]::Abs($angleVal) -gt 170.0) {
-                            Write-Host "[LOCAL] Invalid angle '$($tokens[1])' (must be between -170 and 170 deg)." -ForegroundColor Red
+                            Write-Host "[LOCAL] Invalid angle '$($posArgs[0])' (must be between -170 and 170 deg)." -ForegroundColor Red
                         } elseif (-not $okDur -or $durVal -le 0.0 -or $durVal -gt 600.0) {
-                            Write-Host "[LOCAL] Invalid duration '$($tokens[2])' (must be > 0 and <= 600 s)." -ForegroundColor Red
+                            Write-Host "[LOCAL] Invalid duration '$($posArgs[1])' (must be > 0 and <= 600 s)." -ForegroundColor Red
                         } else {
-                            $testLabel = if ($tokens.Length -ge 4) { $tokens[3] } else { Format-AngleLabel $angleVal }
+                            $testLabel = if ($posArgs.Count -ge 3) { $posArgs[2] } else { Format-AngleLabel $angleVal }
+                            if ($null -ne $ffOpt) {
+                                $ffTag = $ffOpt.ToString("0.##", $inv).Replace(".", "p")
+                                if ($posArgs.Count -lt 3) {
+                                    $testLabel = "{0}_ff{1}V" -f $testLabel, $ffTag
+                                }
+                                $sp.Write(("ff {0}`n" -f $ffOpt.ToString("0.###", $inv)))
+                            }
                             if ($null -ne $logger) {
                                 Close-CsvLogger $logger
                             }
@@ -329,7 +369,8 @@ try {
                                 LastX       = $null
                             }
                             $sp.Write("t 1`n")
-                            Write-Host ("[TEST] Starting {0} deg step test ({1} s + 0.5 s baseline) -> {2}" -f $angleVal.ToString("0.###", $inv), $durVal.ToString("0.#", $inv), $logger.Path) -ForegroundColor Green
+                            $ffNote = if ($null -ne $ffOpt) { ", ff=$($ffOpt.ToString('0.###', $inv)) V" } else { "" }
+                            Write-Host ("[TEST] Starting {0} deg step test ({1} s + 0.5 s baseline{2}) -> {3}" -f $angleVal.ToString("0.###", $inv), $durVal.ToString("0.#", $inv), $ffNote, $logger.Path) -ForegroundColor Green
                         }
                     }
                 } elseif (($cmdLower -eq "s" -or $cmdLower -eq "stop") -and $null -ne $activeTest) {
