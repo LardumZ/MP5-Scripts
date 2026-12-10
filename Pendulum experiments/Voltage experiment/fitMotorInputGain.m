@@ -76,6 +76,10 @@ end
 k_b = vertcat(design{:}) \ vertcat(travelResidual{:});
 fprintf('k_b = %.6g N*m/A\n', k_b);
 
+B = [0; 2*pi*k_b/(P*R*m_b); 0; 0];
+disp('B =');
+disp(B);
+
 function data = readMotorLog(filePath, voltageV)
     lines = splitlines(string(fileread(filePath)));
     samples = zeros(numel(lines), 3);
@@ -103,7 +107,3 @@ function data = readMotorLog(filePath, voltageV)
     data = array2table([samples, repmat(voltageV,n,1)], 'VariableNames', ...
         {'run','device_time_ms','travel_mm','voltage_V'});
 end
-
-B = [0; 2*pi*k_b/(P*R*m_b); 0; 0];
-disp('B =');
-disp(B);
