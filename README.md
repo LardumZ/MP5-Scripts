@@ -10,7 +10,7 @@ Arduino/
 ├── figures/                               (9 generated 300-DPI Chapter 5 PNG figures)
 ├── limit_switch_breadboard.html           (Interactive breadboard diagram for future D2/D3 split)
 └── mp5_pid_controller/
-    └── mp5_pid_controller.ino             (Arduino Mega 2560 100 Hz 2-DOF PI-D + SSI encoder firmware)
+    └── mp5_pid_controller.ino             (Arduino Mega 2560 100 Hz Ch. 5.1 PID + SSI encoder firmware)
 Pendulum experiments/
 ├── fit_Bx_horizontal_test.m
 ├── Free Oscilations/
@@ -106,7 +106,7 @@ Estimates motor force gain `k_F`, equivalent `k_b`, electrical/total damping, an
 
 ### 7. Arduino Mega 2560 PID Controller & Python Design (`Arduino/`)
 - **`Arduino/design_pid.py`**: Pure-Python (stdlib-only) discrete 2-DOF PI-D controller design (`Ts = 10 ms`, `100 Hz`), nonlinear verification (saturation, 10-bit ADC quantization + noise, `±0.83 V` Coulomb friction, torque disturbance, and unmodeled inertial-coupling zeros), full Chapter 5.1/5.3 numerical tables (`--no-plots` supported), and optional 300-DPI `matplotlib` figure export into `Arduino/figures/` (9 PNGs matching Overleaf's Chapter 5 filenames).
-- **`Arduino/mp5_pid_controller/mp5_pid_controller.ino`**: Complete Arduino Mega 2560 firmware implementing 16 kHz Timer1 Fast PWM (`Pin 11`), `DIR` (`Pin 8`), bit-banged 3-wire SSI for the Broadcom AEAT-901x-S06 magnetic encoder (`CS=53, DO=50, CLK=52`) with multi-turn unwrapping, averaged `A1` potentiometer readout with interactive calibration & CRC-protected EEPROM persistence, hardware limit-switch ISR safety (`Pin 2` shared now, 1-line `#define` upgrade to dual `Pin 2`/`Pin 3`), and a 115200-baud UI-ready Serial command/CSV telemetry protocol.
+- **`Arduino/mp5_pid_controller/mp5_pid_controller.ino`**: Complete Arduino Mega 2560 firmware implementing the standard Chapter 5.1 / 5.3.2 / `pendulumPID.m` 100 Hz discrete 1-DOF PID control law (`Kp=32.0`, `Ki=0.15`, `Kd=0.0`, `Tf=0.10 s`, conditional integration anti-windup, live `p <kp> <ki> <kd> [tf]` tuning), 16 kHz Timer1 Fast PWM (`Pin 11`), `DIR` (`Pin 8`), bit-banged 3-wire SSI for the 12-bit Broadcom AEAT-9012-S06 magnetic encoder (`CS=53, DO=50, CLK=52`) with multi-turn unwrapping, averaged `A1` potentiometer readout with interactive calibration & CRC-protected EEPROM persistence, hardware limit-switch ISR safety (`Pin 2` shared now, 1-line `#define` upgrade to dual `Pin 2`/`Pin 3`), and a 115200-baud UI-ready Serial command/CSV telemetry protocol.
 - **`Arduino/limit_switch_breadboard.html`**: Interactive breadboard wiring diagram for the planned future upgrade to split the two limit switches onto independent `Pin 2` (`+x`) and `Pin 3` (`-x`) `10 kΩ` pull-down channels.
 
 ---

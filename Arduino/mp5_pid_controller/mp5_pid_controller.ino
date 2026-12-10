@@ -1,5 +1,5 @@
 /*
- * MP5 Balancing/Pendulum Linear-Stage 2-DOF PI-D Controller
+ * MP5 Balancing/Pendulum Linear-Stage Discrete PID Controller (Chapter 5.1 / 5.3.2)
  * Target: Arduino Mega 2560 (ATmega2560 @ 16 MHz)
  *
  * Hardware Interface (verified against DATASHEETS/):
@@ -16,19 +16,22 @@
  *         Blocks only motion into the triggered end-stop.
  *       Fail-safe NC + INPUT_PULLUP upgrade:
  *         Set LIMIT_ACTIVE_HIGH = 0 and LIMIT_USE_PULLUP = 1.
- *   - Encoder      : Broadcom AEAT-901x-S06 (5 V native, 3-wire SSI, MSB-first)
+ *   - Encoder      : Broadcom AEAT-9012-S06 (12-bit, 5 V native, 3-wire SSI, MSB-first)
  *       CSn = Pin 53, DO = Pin 50, CLK = Pin 52
- *       Single-turn absolute (10/12/14/16/18-bit depending on sub-model).
  *       Software multi-turn unwrapping -> linear position x_mm (pitch 2.5 mm/rev).
- *       Bench verification of ENC_BITS: run `enc`, rotate shaft 1 full turn,
- *       and confirm raw wraps once cleanly from 0..(2^ENC_BITS - 1).
  *   - Potentiometer: Bourns 6537 / 6538 (340 deg electrical, 10-bit ADC on A1)
  *       8-sample averaged ADC read per 100 Hz control tick.
  *
- * Control Law (100 Hz, Ts = 0.01 s, SI units: r, y in rad; u in V):
- *   2-DOF PI-D with conditional clamping anti-windup (GM=8.57 dB, PM=71.5 deg):
- *     Kp = 27.0 V/rad, Ki = 4.0 V/(rad*s), Kd = 0.0 V*s/rad, Tf = 0.10 s, b = 0.70
- *     Optional stiction/deadband feedforward u_ff (default 0.0 V).
+ * Control Law (100 Hz, Ts = 0.01 s, SI units: r, theta in rad; u in V):
+ *   Standard 1-DOF Discrete PID matching Chapter 5.1 (eq:PID_discrete_control),
+ *   Chapter 5.3.2 (eq:PID_derivative_filter), and pendulumPID.m conditional anti-windup:
+ *     e[n]   = r[n] - theta[n]
+ *     u_P[n] = Kp * e[n]
+ *     u_D[n] = alpha * u_D[n-1] + (Kd / (Tf + Ts)) * (e[n] - e[n-1]), alpha = Tf / (Tf + Ts)
+ *              (set Tf = 0 for exact unfiltered pendulumPID.m backward difference)
+ *     u_I[n] = u_I[n-1] + Ki * Ts * e[n]  (conditionally clamped on +/-24 V saturation)
+ *   Defaults: Kp = 32.0 V/rad, Ki = 0.15 V/(rad*s), Kd = 0.0 V*s/rad, Tf = 0.10 s
+ *             (live-tunable via `p <kp> <ki> <kd> [tf]`; optional stiction `ff <V>`).
  *
  * USB Serial Protocol (115200 baud, newline-terminated, no String heap alloc):
  *   Telemetry: DATA,t_ms,ref_deg,theta_deg,x_mm,u_V,mode,lim
@@ -101,14 +104,13 @@ constexpr float DEG_TO_RAD_F       = 0.017453292519943295f;
 constexpr float FF_MIN_UPID_V   = 0.05f;
 constexpr float FF_MIN_ERR_DEG  = 0.15f;
 
-// Factory default controller & sensor calibration parameters
+// Factory default controller & sensor calibration parameters (Chapter 5.1 / 5.3.2)
 constexpr float DEFAULT_POT_ZERO_ADC = 512.0f;
 constexpr float DEFAULT_DEG_PER_ADC  = 340.0f / 1023.0f;  // ~0.332356 deg/LSB (Bourns 6537/6538)
-constexpr float DEFAULT_KP           = 27.0f;             // V/rad
-constexpr float DEFAULT_KI           = 4.0f;              // V/(rad*s)
-constexpr float DEFAULT_KD           = 0.0f;              // V*s/rad
-constexpr float DEFAULT_TF           = 0.10f;             // s
-constexpr float DEFAULT_B            = 0.70f;             // 2-DOF proportional setpoint weight
+constexpr float DEFAULT_KP           = 32.0f;             // V/rad  (Chapter 5.1 / pendulumPID.m)
+constexpr float DEFAULT_KI           = 0.15f;             // V/(rad*s)
+constexpr float DEFAULT_KD           = 0.0f;              // V*s/rad (true PI; use `p 32 0.15 -1` for exact pendulumPID.m)
+constexpr float DEFAULT_TF           = 0.10f;             // s (Chapter 5.3.2 derivative filter; 0 = unfiltered)
 constexpr float DEFAULT_U_FF         = 0.0f;              // V
 
 // ============================================================================
@@ -123,7 +125,7 @@ enum ControllerMode : uint8_t {
 };
 
 constexpr uint32_t EEPROM_MAGIC   = 0x4D503550UL;  // "MP5P"
-constexpr uint16_t EEPROM_VERSION = 1;
+constexpr uint16_t EEPROM_VERSION = 2;
 
 struct ConfigData {
   uint32_t magic;
@@ -135,7 +137,6 @@ struct ConfigData {
   float    ki;
   float    kd;
   float    tf;
-  float    b;
   float    u_ff;
   uint32_t crc32;
 };
@@ -158,7 +159,7 @@ static float g_jogVolts     = 0.0f;
 static float g_lastCmdV     = 0.0f;
 static float g_ctrlI        = 0.0f;
 static float g_ctrlD        = 0.0f;
-static float g_ctrlPrevYRad = 0.0f;
+static float g_ctrlPrevERad = 0.0f;
 static float g_alphaD       = 0.0f;
 static float g_betaD        = 0.0f;
 
@@ -227,7 +228,6 @@ static void loadDefaultConfig() {
   g_cfg.ki           = DEFAULT_KI;
   g_cfg.kd           = DEFAULT_KD;
   g_cfg.tf           = DEFAULT_TF;
-  g_cfg.b            = DEFAULT_B;
   g_cfg.u_ff         = DEFAULT_U_FF;
   g_cfg.crc32        = computeConfigCrc32(g_cfg);
   updateDerivativeFilterCoeffs();
@@ -238,9 +238,9 @@ static bool isConfigSane(const ConfigData& cfg) {
   if (cfg.crc32 != computeConfigCrc32(cfg)) return false;
   if (!isfinite(cfg.pot_zero_adc) || !isfinite(cfg.deg_per_adc)) return false;
   if (!isfinite(cfg.kp) || !isfinite(cfg.ki) || !isfinite(cfg.kd)) return false;
-  if (!isfinite(cfg.tf) || !isfinite(cfg.b) || !isfinite(cfg.u_ff)) return false;
-  if (cfg.kp < 0.0f || cfg.ki < 0.0f || cfg.kd < 0.0f) return false;
-  if (cfg.tf < 0.0f || cfg.b < 0.0f || cfg.b > 1.0f) return false;
+  if (!isfinite(cfg.tf) || !isfinite(cfg.u_ff)) return false;
+  if (cfg.kp < 0.0f || cfg.ki < 0.0f || fabsf(cfg.kd) > 100.0f) return false;
+  if (cfg.tf < 0.0f || cfg.tf > 10.0f) return false;
   if (cfg.u_ff < 0.0f || cfg.u_ff > 10.0f) return false;
   if (fabsf(cfg.deg_per_adc) < 1e-4f || fabsf(cfg.deg_per_adc) > 10.0f) return false;
   return true;
@@ -493,7 +493,7 @@ static void updatePotAngle() {
 static void resetControllerStatesBumpless(float currentThetaDeg) {
   g_ctrlI        = 0.0f;
   g_ctrlD        = 0.0f;
-  g_ctrlPrevYRad = currentThetaDeg * DEG_TO_RAD_F;
+  g_ctrlPrevERad = (g_refDeg - currentThetaDeg) * DEG_TO_RAD_F;
 }
 
 static const char* modeToString(ControllerMode m) {
@@ -568,10 +568,28 @@ static void runControlTick() {
       const float e_rad = r_rad - y_rad;
       const float e_deg = g_refDeg - g_thetaDeg;
 
-      // Exact 2-DOF PI-D difference equations
-      const float P = g_cfg.kp * (g_cfg.b * r_rad - y_rad);
-      const float D = g_alphaD * g_ctrlD - g_betaD * (y_rad - g_ctrlPrevYRad);
-      const float v = P + g_ctrlI + D;
+      // Exact Chapter 5.1 / 5.3.2 / pendulumPID.m discrete 1-DOF PID equations
+      const float P    = g_cfg.kp * e_rad;
+      const float D    = g_alphaD * g_ctrlD + g_betaD * (e_rad - g_ctrlPrevERad);
+      const float base = P + D;
+      const float dI   = g_cfg.ki * TS_SEC * e_rad;
+      const float proposed = base + (g_ctrlI + dI);
+
+      bool blockedByLimit = false;
+#if DUAL_LIMIT_SWITCH_PINS
+      if ((limPosActive && proposed > 0.0f) || (limNegActive && proposed < 0.0f)) {
+        blockedByLimit = true;
+      }
+#endif
+
+      // Conditional integration anti-windup (matching pendulumPID.m)
+      const bool satPos = (proposed >  V_SUPPLY_MAX) && (dI > 0.0f);
+      const bool satNeg = (proposed < -V_SUPPLY_MAX) && (dI < 0.0f);
+      if (!satPos && !satNeg && !blockedByLimit) {
+        g_ctrlI = clampFloat(g_ctrlI + dI, -V_SUPPLY_MAX, V_SUPPLY_MAX);
+      }
+
+      const float v     = base + g_ctrlI;
       const float u_pid = clampFloat(v, -V_SUPPLY_MAX, V_SUPPLY_MAX);
 
       // Optional stiction/deadband feedforward (gated to avoid limit-cycle chatter)
@@ -581,26 +599,14 @@ static void runControlTick() {
         u_cmd = clampFloat(u_cmd, -V_SUPPLY_MAX, V_SUPPLY_MAX);
       }
 
-      bool blockedByLimit = false;
 #if DUAL_LIMIT_SWITCH_PINS
-      if (limPosActive && u_cmd > 0.0f) {
+      if ((limPosActive && u_cmd > 0.0f) || (limNegActive && u_cmd < 0.0f)) {
         u_cmd = 0.0f;
-        blockedByLimit = true;
-      } else if (limNegActive && u_cmd < 0.0f) {
-        u_cmd = 0.0f;
-        blockedByLimit = true;
       }
 #endif
 
-      // Conditional clamping anti-windup
-      const bool satPos = (v > V_SUPPLY_MAX) && (e_rad > 0.0f);
-      const bool satNeg = (v < -V_SUPPLY_MAX) && (e_rad < 0.0f);
-      if (!satPos && !satNeg && !blockedByLimit) {
-        g_ctrlI = clampFloat(g_ctrlI + g_cfg.ki * TS_SEC * e_rad, -V_SUPPLY_MAX, V_SUPPLY_MAX);
-      }
-
       g_ctrlD        = D;
-      g_ctrlPrevYRad = y_rad;
+      g_ctrlPrevERad = e_rad;
       applyMotorVoltage(u_cmd);
       break;
     }
@@ -661,7 +667,7 @@ static void printHelp() {
   Serial.println(F("INFO,HELP,save                  : Save calibration, PID, u_ff to EEPROM"));
   Serial.println(F("INFO,HELP,defaults              : Restore factory defaults in RAM"));
   Serial.println(F("INFO,HELP,j <volts>             : Safe open-loop jog (-12..+12 V; 0 stops)"));
-  Serial.println(F("INFO,HELP,p <kp> <ki> <kd> <b>  : Set 2-DOF PI-D gains (SI: V/rad)"));
+  Serial.println(F("INFO,HELP,p <kp> <ki> <kd> [tf] : Set 1-DOF PID gains (SI: V/rad; tf=0 unfiltered)"));
   Serial.println(F("INFO,HELP,ff <volts>            : Set stiction feedforward (0..5 V)"));
   Serial.println(F("INFO,HELP,t 0|1                 : Disable/enable 100 Hz DATA telemetry"));
   Serial.println(F("INFO,HELP,enc                   : Raw AEAT-901x encoder diagnostics"));
@@ -698,8 +704,6 @@ static void printStatus() {
   Serial.print(g_cfg.kd, 4);
   Serial.print(F(",tf="));
   Serial.print(g_cfg.tf, 4);
-  Serial.print(F(",b="));
-  Serial.print(g_cfg.b, 4);
   Serial.print(F(",u_ff="));
   Serial.print(g_cfg.u_ff, 3);
   Serial.print(F(",pot_zero_adc="));
@@ -886,20 +890,25 @@ static void processCommandLine(char* line) {
       Serial.println(g_jogVolts, 2);
     }
   } else if (strcmp(cmd, "p") == 0) {
-    float kp = 0.0f, ki = 0.0f, kd = 0.0f, b = 0.0f;
-    if (!parseFloatToken(p, kp) || !parseFloatToken(p, ki) ||
-        !parseFloatToken(p, kd) || !parseFloatToken(p, b)) {
-      Serial.println(F("ERR,USAGE_p_<kp>_<ki>_<kd>_<b>"));
+    float kp = 0.0f, ki = 0.0f, kd = 0.0f;
+    float tf = g_cfg.tf;
+    if (!parseFloatToken(p, kp) || !parseFloatToken(p, ki) || !parseFloatToken(p, kd)) {
+      Serial.println(F("ERR,USAGE_p_<kp>_<ki>_<kd>_[tf]"));
       return;
     }
-    if (kp < 0.0f || ki < 0.0f || kd < 0.0f || b < 0.0f || b > 1.0f) {
+    const char* pOpt = skipSpaces(p);
+    if (*pOpt != '\0' && !parseFloatToken(p, tf)) {
+      Serial.println(F("ERR,USAGE_p_<kp>_<ki>_<kd>_[tf]"));
+      return;
+    }
+    if (kp < 0.0f || ki < 0.0f || fabsf(kd) > 100.0f || tf < 0.0f || tf > 10.0f) {
       Serial.println(F("ERR,PID_PARAM_OUT_OF_RANGE"));
       return;
     }
     g_cfg.kp = kp;
     g_cfg.ki = ki;
     g_cfg.kd = kd;
-    g_cfg.b  = b;
+    g_cfg.tf = tf;
     updateDerivativeFilterCoeffs();
     Serial.print(F("INFO,PID,kp="));
     Serial.print(g_cfg.kp, 4);
@@ -907,8 +916,6 @@ static void processCommandLine(char* line) {
     Serial.print(g_cfg.ki, 4);
     Serial.print(F(",kd="));
     Serial.print(g_cfg.kd, 4);
-    Serial.print(F(",b="));
-    Serial.print(g_cfg.b, 4);
     Serial.print(F(",tf="));
     Serial.println(g_cfg.tf, 4);
   } else if (strcmp(cmd, "ff") == 0) {
