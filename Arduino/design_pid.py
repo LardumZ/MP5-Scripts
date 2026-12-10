@@ -24,8 +24,10 @@ Key Design Rationale:
 Zero external dependencies (pure Python 3 standard library).
 """
 
-import math
+import argparse
 import cmath
+import math
+import os
 import random
 
 # =============================================================================
@@ -60,8 +62,9 @@ TS = 0.01                # s (100 Hz sampling)
 U_MAX = 24.0             # V (supply / actuator saturation)
 ADC_LSB_DEG = 340.0 / 1024.0  # 0.3320 deg/LSB (Bourns 6537/6538 on 10-bit ADC)
 NOISE_STD_DEG = 0.12     # deg, sensor noise std
+SIGMA_THETA_DEG = 70.63 * 1.69e-3  # 0.119365 deg, Ch. 5.3 measured pot noise std (eq:noise_std)
 COULOMB_V = 0.83         # V, running Coulomb friction / deadband
-DIST_ACCEL = 0.50        # rad/s^2, step torque disturbance in theta_ddot
+DIST_ACCEL = 0.50        # rad/s^2, step/pulse torque disturbance in theta_ddot
 
 DEG2RAD = math.pi / 180.0
 RAD2DEG = 180.0 / math.pi
@@ -403,8 +406,11 @@ def simulate(
     coulomb_v=0.0,
     dist_time=None,
     dist_val=0.0,
+    dist_duration=None,
     adc_lsb_deg=0.0,
     noise_std_deg=0.0,
+    meas_lpf_tf=0.0,
+    t_step=0.0,
     seed=42,
 ):
     rng = random.Random(seed)
@@ -414,12 +420,14 @@ def simulate(
 
     alpha_d = Tf / (Tf + Ts) if (Kd > 0.0 and Tf > 0.0) else 0.0
     beta_d = Kd / (Tf + Ts) if Kd > 0.0 else 0.0
+    alpha_m = meas_lpf_tf / (meas_lpf_tf + Ts) if meas_lpf_tf > 0.0 else 0.0
 
-    r_rad = r_deg * DEG2RAD
+    r_rad_final = r_deg * DEG2RAD
     x = [0.0, 0.0, 0.0, 0.0]
     I_state = 0.0
     D_prev = 0.0
     y_prev = 0.0
+    y_filt = 0.0
 
     t_log, y_log, x_log, u_log = [], [], [], []
 
@@ -440,6 +448,7 @@ def simulate(
 
     for k in range(n_steps + 1):
         t = k * Ts
+        r_rad = r_rad_final if t >= t_step - 1e-12 else 0.0
         y_true_deg = x[2] * RAD2DEG
 
         # Sensor quantization + noise
@@ -448,7 +457,13 @@ def simulate(
             y_meas_deg += rng.gauss(0.0, noise_std_deg)
         if adc_lsb_deg > 0.0:
             y_meas_deg = round(y_meas_deg / adc_lsb_deg) * adc_lsb_deg
-        y_meas = y_meas_deg * DEG2RAD
+        y_meas_raw = y_meas_deg * DEG2RAD
+
+        if meas_lpf_tf > 0.0:
+            y_filt = alpha_m * y_filt + (1.0 - alpha_m) * y_meas_raw
+            y_meas = y_filt
+        else:
+            y_meas = y_meas_raw
 
         # 1:1 Arduino C++ Discrete 2-DOF PI-D Difference Equations
         e = r_rad - y_meas
@@ -472,7 +487,12 @@ def simulate(
         x_log.append(x[0] * 1000.0)  # mm deviation from x0
         u_log.append(u)
 
-        d_theta = dist_val if (dist_time is not None and t >= dist_time) else 0.0
+        if dist_time is not None and t >= dist_time - 1e-12 and (
+            dist_duration is None or t < dist_time + dist_duration - 1e-12
+        ):
+            d_theta = dist_val
+        else:
+            d_theta = 0.0
         for _ in range(substeps):
             k1 = plant_deriv(x, u, d_theta)
             k2 = plant_deriv([x[i] + 0.5 * dt * k1[i] for i in range(4)], u, d_theta)
@@ -517,7 +537,310 @@ def step_metrics(t_log, y_log, x_log, u_log, r_deg):
     }
 
 
+def ch53_metrics(t_log, y_log, u_log, r_deg, t_dist, dist_dur=2.0, Ts=TS):
+    """Exact Chapter 5.3 evaluation metrics (sections/5 Controller design.tex:256-261)."""
+    idx_dist = next((i for i, t in enumerate(t_log) if t >= t_dist - 1e-12), 0)
+    t_rem = t_dist + dist_dur
+    idx_rem = next((i for i, t in enumerate(t_log) if t >= t_rem - 1e-12), len(t_log) - 1)
+
+    errs = [r_deg - y for y in y_log]
+    errs_post = errs[idx_dist:]
+    u_post = u_log[idx_dist:]
+
+    u_max = max(abs(u) for u in u_log)
+    u_max_post = max(abs(u) for u in u_post)
+    rmse_deg = math.sqrt(sum(e * e for e in errs_post) / len(errs_post))
+    sat_pct = 100.0 * sum(1 for u in u_log if abs(u) >= U_MAX - 1e-9) / len(u_log)
+    sat_pct_post = 100.0 * sum(1 for u in u_post if abs(u) >= U_MAX - 1e-9) / len(u_post)
+    u_rms_post = math.sqrt(sum(u * u for u in u_post) / len(u_post))
+    u_rms_full = math.sqrt(sum(u * u for u in u_log) / len(u_log))
+    peak_err_post = max(abs(e) for e in errs_post)
+
+    # Recovery time: from disturbance removal until |e| enters and stays <= 1 deg
+    last_out = None
+    for i in range(len(t_log) - 1, idx_rem - 1, -1):
+        if abs(errs[i]) > 1.0:
+            last_out = i
+            break
+    if last_out is None:
+        t_rec = 0.0
+    else:
+        idx_in = min(last_out + 1, len(t_log) - 1)
+        t_rec = max(0.0, t_log[idx_in] - t_rem)
+
+    # Steady-state error: mean signed tracking error over final 5 seconds
+    t_last5 = t_log[-1] - 5.0 - 1e-12
+    errs_last5 = [e for t, e in zip(t_log, errs) if t >= t_last5]
+    ess_last5 = sum(errs_last5) / len(errs_last5)
+
+    return {
+        "u_max": u_max,
+        "u_max_post": u_max_post,
+        "rmse_deg": rmse_deg,
+        "sat_pct": sat_pct,
+        "sat_pct_post": sat_pct_post,
+        "u_rms_post": u_rms_post,
+        "u_rms_full": u_rms_full,
+        "t_rec": t_rec,
+        "ess_last5": ess_last5,
+        "peak_err_post": peak_err_post,
+    }
+
+
+def cont_closed_loop_poles(Kp, Ki, Kd):
+    """Exact continuous-time closed-loop poles of D_cl(s) = 0 (eq:PID_cl_polynomial)."""
+    a3 = -(A_NOM[1][1] + A_NOM[3][3])
+    a2 = A_NOM[1][1] * A_NOM[3][3] - A_NOM[3][2]
+    a1 = A_NOM[1][1] * A_NOM[3][2]  # (-12.3244)*(-31.1962) = +384.4744
+    k_gain = A_NOM[3][0] * B_NOM[1]
+    coeffs = [1.0, a3, a2, a1 + k_gain * Kd, k_gain * Kp, k_gain * Ki]
+    return poly_roots(coeffs), (a3, a2, a1, k_gain)
+
+
+def generate_figures(out_dir):
+    """Generate 300-DPI PNG figures matching Chapter 5 filenames."""
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except ImportError:
+        print("\n[FIGURES] matplotlib not found in this Python environment; skipping PNG generation.")
+        print("          Run with ANSYS Python 3.12 (with MPLCONFIGDIR set) to generate PNGs.")
+        return
+
+    os.makedirs(out_dir, exist_ok=True)
+    plt.rcParams.update({
+        "font.size": 10,
+        "axes.titlesize": 11,
+        "axes.labelsize": 10,
+        "legend.fontsize": 8.5,
+        "axes.grid": True,
+        "grid.alpha": 0.3,
+        "figure.dpi": 300,
+        "savefig.dpi": 300,
+    })
+
+    Kp, Ki, Kd, Tf, b = CTRL["Kp"], CTRL["Ki"], CTRL["Kd"], CTRL["Tf"], CTRL["b"]
+    Phi, Gamma = c2d_zoh(A_NOM, B_NOM, TS)
+
+    # -------------------------------------------------------------------------
+    # Fig 1 & 2: Root Locus (Feedback loop L(s) = K * (s + z_I)/s * G(s))
+    # -------------------------------------------------------------------------
+    z_I = Ki / Kp
+    cl_poles, (a3, a2, a1, k_gain) = cont_closed_loop_poles(Kp, Ki, Kd)
+    ol_poles = [0j, 0j, -12.3244 + 0j, -0.7264 + 5.5379j, -0.7264 - 5.5379j]
+
+    K_vals = [1e-4 * (1.07 ** j) for j in range(210)]  # 1e-4 to ~146
+    branches = [[p] for p in ol_poles]
+    for K in K_vals:
+        roots = poly_roots([1.0, a3, a2, a1, k_gain * K, k_gain * K * z_I])
+        avail = list(roots)
+        for idx in range(5):
+            prev = branches[idx][-1]
+            best_j = min(range(len(avail)), key=lambda j: abs(avail[j] - prev))
+            branches[idx].append(avail.pop(best_j))
+
+    for fname, xlim, ylim, zoomed in [
+        ("Root_Locus.png", (-14.0, 1.5), (-8.5, 8.5), False),
+        ("Root_Locus_Settling_time.png", (-2.0, 0.5), (-6.5, 6.5), True),
+    ]:
+        fig, ax = plt.subplots(figsize=(6.4, 4.6))
+        for idx in range(5):
+            xs = [p.real for p in branches[idx]]
+            ys = [p.imag for p in branches[idx]]
+            ax.plot(xs, ys, lw=1.6, label="Root locus" if idx == 0 else None)
+
+        ax.axhline(0, color="k", lw=0.7)
+        ax.axvline(0, color="k", lw=0.7)
+
+        # Ch. 2 design boundaries: 10s settling (Re(s) <= -0.4) & OS <= 6.25% (zeta >= 0.66)
+        ax.axvline(-0.4, color="tab:red", ls="--", lw=1.1, label=r"$t_s \leq 10\,$s ($\mathrm{Re}(s) \leq -0.4$)")
+        theta_zeta = math.acos(0.66)
+        r_ray = 16.0
+        ax.plot([0, -r_ray * math.cos(theta_zeta)], [0, r_ray * math.sin(theta_zeta)],
+                color="tab:orange", ls=":", lw=1.1, label=r"$\zeta \geq 0.66$ ($\mathrm{OS} \leq 6.25\%$)")
+        ax.plot([0, -r_ray * math.cos(theta_zeta)], [0, -r_ray * math.sin(theta_zeta)],
+                color="tab:orange", ls=":", lw=1.1)
+
+        ax.scatter([p.real for p in ol_poles], [p.imag for p in ol_poles],
+                   marker="x", s=65, color="k", zorder=5, label="Open-loop poles")
+        ax.scatter([-z_I], [0.0], marker="o", s=65, facecolors="none", edgecolors="tab:green",
+                   lw=1.8, zorder=5, label=rf"PI zero ($-z_I = -{z_I:.3f}$)")
+        ax.scatter([p.real for p in cl_poles], [p.imag for p in cl_poles],
+                   marker="*", s=110, color="tab:red", zorder=6, label=rf"Selected ($K_p={Kp:.0f}, K_i={Ki:.0f}$)")
+
+        if zoomed:
+            for p in cl_poles:
+                if abs(p.real) < 2.0:
+                    ax.annotate(f"{p.real:+.3f}{p.imag:+.2f}j" if abs(p.imag) > 1e-3 else f"{p.real:+.3f}",
+                                (p.real, p.imag), textcoords="offset points", xytext=(6, 6), fontsize=8)
+
+        ax.set_xlim(xlim)
+        ax.set_ylim(ylim)
+        ax.set_xlabel("Real Axis (s$^{-1}$)")
+        ax.set_ylabel("Imaginary Axis (s$^{-1}$)")
+        ax.set_title("Feedback Root Locus of $L(s) = (K_p + K_i/s)G(s)$" + (" (Dominant Region)" if zoomed else ""))
+        ax.legend(loc="lower left", framealpha=0.92)
+        fig.tight_layout()
+        fig.savefig(os.path.join(out_dir, fname))
+        plt.close(fig)
+
+    # -------------------------------------------------------------------------
+    # Fig 3: Discrete Bode Margins (Nominal vs Coupled y_b = 0.15 m)
+    # -------------------------------------------------------------------------
+    ws = [0.05 * (15.0 / 0.05) ** (i / 499) for i in range(500)]
+    L_nom = [loop_freq_resp(Phi, Gamma, C_NOM, Kp, Ki, Kd, Tf, w, TS) for w in ws]
+    Ac15, Bc15 = build_coupled_plant(0.15)
+    Phic15, Gamc15 = c2d_zoh(Ac15, Bc15, TS)
+    L_c15 = [loop_freq_resp(Phic15, Gamc15, C_NOM, Kp, Ki, Kd, Tf, w, TS) for w in ws]
+
+    def unwrap_deg(zs):
+        ph = [math.degrees(cmath.phase(z)) for z in zs]
+        for i in range(1, len(ph)):
+            while ph[i] - ph[i - 1] > 180.0:
+                ph[i] -= 360.0
+            while ph[i] - ph[i - 1] < -180.0:
+                ph[i] += 360.0
+        # Start near -180 deg at low freq (Type-2 loop)
+        while ph[0] > -90.0:
+            ph = [p - 360.0 for p in ph]
+        return ph
+
+    mag_nom = [20.0 * math.log10(max(abs(z), 1e-12)) for z in L_nom]
+    mag_c15 = [20.0 * math.log10(max(abs(z), 1e-12)) for z in L_c15]
+    ph_nom = unwrap_deg(L_nom)
+    ph_c15 = unwrap_deg(L_c15)
+    gm, pm, wgc, wpc, _ = compute_margins_and_bw(Phi, Gamma, C_NOM, Kp, Ki, Kd, Tf, b)
+
+    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(6.6, 5.0), sharex=True)
+    ax1.semilogx(ws, mag_nom, lw=1.8, label=rf"Nominal plant (GM = {gm:.2f} dB @ {wpc:.2f} rad/s)")
+    ax1.semilogx(ws, mag_c15, "--", lw=1.5, label=r"Coupled $y_b=0.15\,$m (zeros $\pm j8.09$ rad/s)")
+    ax1.axhline(0, color="k", lw=0.7)
+    ax1.axvline(wgc, color="tab:green", ls=":", lw=1.0)
+    ax1.axvline(wpc, color="tab:red", ls=":", lw=1.0)
+    ax1.set_ylabel("Magnitude (dB)")
+    ax1.set_title("Discrete Open-Loop Bode Plot $L(e^{j\\omega T_s})$ ($T_s = 0.01\\,$s)")
+    ax1.legend(loc="lower left")
+
+    ax2.semilogx(ws, ph_nom, lw=1.8, label=rf"Nominal (PM = {pm:.1f}° @ {wgc:.2f} rad/s)")
+    ax2.semilogx(ws, ph_c15, "--", lw=1.5, label=r"Coupled $y_b=0.15\,$m")
+    ax2.axhline(-180, color="k", lw=0.7)
+    ax2.axvline(wgc, color="tab:green", ls=":", lw=1.0)
+    ax2.axvline(wpc, color="tab:red", ls=":", lw=1.0)
+    ax2.set_ylabel("Phase (deg)")
+    ax2.set_xlabel("Frequency (rad/s)")
+    ax2.legend(loc="lower left")
+    fig.tight_layout()
+    fig.savefig(os.path.join(out_dir, "PID_Bode_margins.png"))
+    plt.close(fig)
+
+    # -------------------------------------------------------------------------
+    # Fig 4 & 5: Initial 1-DOF PI vs Tuned 2-DOF PI-D Nominal 16 deg Step
+    # -------------------------------------------------------------------------
+    def plot_step(fname, title, kp_v, ki_v, kd_v, b_v, t_end_plot=25.0):
+        t, y, x, u = simulate(A_NOM, B_NOM, kp_v, ki_v, kd_v, Tf, b=b_v, r_deg=16.0, t_end=t_end_plot)
+        m = step_metrics(t, y, x, u, 16.0)
+        fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(6.8, 4.8), sharex=True)
+        ax1.plot(t, y, lw=1.8, label=r"Pendulum angle $\theta(t)$")
+        ax1.axhline(16.0, color="k", ls="--", lw=1.0, label=r"Reference $16^\circ$")
+        ax1.axhspan(16.0 * 0.98, 16.0 * 1.02, color="tab:green", alpha=0.12, label=r"$\pm 2\%$ band")
+        ax1.set_ylabel("Angle (deg)")
+        ax1.set_title(title)
+        info = (f"$t_r = {m['tr']:.2f}\\,$s, $t_s = {m['ts']:.2f}\\,$s\n"
+                f"OS $= {m['os_deg']:.2f}^\\circ$ ({m['os_pct']:.2f}%)\n"
+                f"$|u|_{{\\max}} = {m['u_peak']:.2f}\\,$V, $x_{{\\max}} = {m['x_max_mm']:.1f}\\,$mm")
+        ax1.text(0.97, 0.15, info, transform=ax1.transAxes, ha="right", va="bottom",
+                 fontsize=8.5, bbox=dict(boxstyle="round,pad=0.35", fc="white", ec="0.7", alpha=0.92))
+        ax1.legend(loc="center right", bbox_to_anchor=(0.98, 0.58))
+
+        ax2.plot(t, u, color="tab:orange", lw=1.5, label="Control voltage $u(t)$")
+        ax2.axhline(0, color="k", lw=0.6)
+        ax2.set_ylabel("Voltage (V)")
+        ax2.set_xlabel("Time (s)")
+        ax2.legend(loc="upper right")
+        fig.tight_layout()
+        fig.savefig(os.path.join(out_dir, fname))
+        plt.close(fig)
+
+    plot_step("INI_PID_resp.png",
+              r"16° Step Response: Initial 1-DOF PI ($K_p=26,\ K_i=1.0,\ K_d=0,\ b=1.0$)",
+              26.0, 1.0, 0.0, 1.0, t_end_plot=45.0)
+    plot_step("TUN_PID_resp.png",
+              r"16° Step Response: Tuned 2-DOF PI-D ($K_p=27,\ K_i=4.0,\ K_d=0,\ b=0.70$)",
+              Kp, Ki, Kd, b, t_end_plot=25.0)
+
+    # -------------------------------------------------------------------------
+    # Fig 6-9: Ch. 5.3 Combined Noise + Disturbance (Unfiltered vs Angle LPF)
+    # -------------------------------------------------------------------------
+    def plot_ch53(step_fname, err_fname, meas_tf, label_suffix):
+        t, y, x, u = simulate(
+            A_NOM, B_NOM, Kp, Ki, Kd, Tf, b=b, r_deg=16.0, t_end=30.0,
+            dist_time=15.0, dist_val=DIST_ACCEL, dist_duration=2.0,
+            noise_std_deg=SIGMA_THETA_DEG, meas_lpf_tf=meas_tf, seed=42,
+        )
+        m53 = ch53_metrics(t, y, u, 16.0, t_dist=15.0, dist_dur=2.0)
+        err = [16.0 - val for val in y]
+
+        # Full step + disturbance response
+        fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(6.8, 4.8), sharex=True)
+        ax1.plot(t, y, lw=1.5, label=r"$\theta(t)$")
+        ax1.axhline(16.0, color="k", ls="--", lw=0.9, label=r"Reference $16^\circ$")
+        ax1.axvspan(15.0, 17.0, color="tab:red", alpha=0.14, label=r"Disturbance ($0.5\,$rad/s$^2$)")
+        ax1.set_ylabel("Angle (deg)")
+        ax1.set_title(f"Combined Noise & Disturbance Response: 2-DOF PI-D ({label_suffix})")
+        ax1.legend(loc="lower right")
+
+        ax2.plot(t, u, color="tab:orange", lw=1.2, label="Control voltage $u(t)$")
+        ax2.axvspan(15.0, 17.0, color="tab:red", alpha=0.14)
+        ax2.set_ylabel("Voltage (V)")
+        ax2.set_xlabel("Time (s)")
+        info = (f"$|u|_{{\\max}} = {m53['u_max']:.2f}\\,$V, $u_{{\\mathrm{{RMS,post}}}} = {m53['u_rms_post']:.3f}\\,$V\n"
+                f"RMSE $= {m53['rmse_deg']:.3f}^\\circ$, $t_{{\\mathrm{{rec}}}} = {m53['t_rec']:.2f}\\,$s")
+        ax2.text(0.98, 0.92, info, transform=ax2.transAxes, ha="right", va="top",
+                 fontsize=8.5, bbox=dict(boxstyle="round,pad=0.35", fc="white", ec="0.7", alpha=0.92))
+        fig.tight_layout()
+        fig.savefig(os.path.join(out_dir, step_fname))
+        plt.close(fig)
+
+        # Zoomed error & control around disturbance [13, 25] s
+        mask = [13.0 <= ti <= 25.0 for ti in t]
+        tz = [ti for ti, mk in zip(t, mask) if mk]
+        ez = [ei for ei, mk in zip(err, mask) if mk]
+        uz = [ui for ui, mk in zip(u, mask) if mk]
+
+        fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(6.8, 4.8), sharex=True)
+        ax1.plot(tz, ez, lw=1.6, label=r"Tracking error $e(t) = r - \theta(t)$")
+        ax1.axhspan(-1.0, 1.0, color="tab:green", alpha=0.12, label=r"$\pm 1^\circ$ tolerance")
+        ax1.axvspan(15.0, 17.0, color="tab:red", alpha=0.14, label="Disturbance pulse")
+        ax1.axhline(0, color="k", lw=0.7)
+        ax1.set_ylabel("Error (deg)")
+        ax1.set_title(f"Disturbance Zoom (13–25 s): 2-DOF PI-D ({label_suffix})")
+        ax1.legend(loc="upper right")
+
+        ax2.plot(tz, uz, color="tab:orange", lw=1.3)
+        ax2.axvspan(15.0, 17.0, color="tab:red", alpha=0.14)
+        ax2.axhline(0, color="k", lw=0.7)
+        ax2.set_ylabel("Voltage (V)")
+        ax2.set_xlabel("Time (s)")
+        fig.tight_layout()
+        fig.savefig(os.path.join(out_dir, err_fname))
+        plt.close(fig)
+
+    plot_ch53("PID_dis_noise_step.png", "PID_dis_noise_error.png", 0.0, "Native $K_d=0$, Unfiltered")
+    plot_ch53("PID_dis_noise_filt.png", "PID_dis_error_filt.png", Tf, r"With $T_f=0.1\,$s Angle LPF")
+    print(f"\n[FIGURES] Saved 9 PNG figures (300 DPI) to: {out_dir}")
+
+
 def main():
+    parser = argparse.ArgumentParser(description="MP5 2-DOF PI-D design, verification, and Chapter 5 output.")
+    parser.add_argument("--no-plots", action="store_true", help="Skip generating PNG figures.")
+    parser.add_argument(
+        "--out-dir",
+        default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "figures"),
+        help="Directory for generated PNG figures.",
+    )
+    args = parser.parse_args()
+
     Phi, Gamma = c2d_zoh(A_NOM, B_NOM, TS)
     print("=" * 78)
     print("MP5 PENDULUM RIG - DISCRETE 2-DOF PI-D DESIGN & VERIFICATION")
@@ -618,6 +941,74 @@ def main():
         print(f"  y_b = {y_b:.2f} m (zeros +/-j{wz:.2f} rad/s): max|z|={max_zc:.6f} ({'STABLE' if max_zc < 1 else 'UNSTABLE'}), "
               f"GM={gmc:.2f} dB, PM={pmc:.1f} deg | tr={mc['tr']:.2f}s, ts={mc['ts']:.2f}s, "
               f"OS={mc['os_deg']:.3f} deg, x=[{mc['x_min_mm']:+.1f}, {mc['x_max_mm']:+.1f}] mm")
+
+    # -------------------------------------------------------------------------
+    # 5. Exact Chapter 5.1 Report Numbers
+    # -------------------------------------------------------------------------
+    print("\n[6] CHAPTER 5.1 REPORT NUMBERS (sections/5.1 PID Controller.tex)")
+    c_poles, (a3, a2, a1, k_gain) = cont_closed_loop_poles(Kp, Ki, Kd)
+    print(f"  D_cl(s) coeffs: s^5 + {a3:.4f}*s^4 + {a2:.4f}*s^3 + {a1:.4f}*s^2 + {k_gain*Kp:.4f}*s + {k_gain*Ki:.4f}")
+    print(f"  Feedback zero: -Ki/Kp = {-Ki/Kp:.4f} rad/s | Reference zero: -Ki/(b*Kp) = {-Ki/(b*Kp):.4f} rad/s")
+    print("  Continuous closed-loop poles:")
+    for p in c_poles:
+        print(f"    s = {p.real:+.4f} {p.imag:+.4f}j")
+
+    print("  Discretization sensitivity (16 deg step, 2-DOF PI-D):")
+    ts_res = []
+    for ts_test in [0.010, 0.005, 0.002]:
+        t_s, y_s, x_s, u_s = simulate(A_NOM, B_NOM, Kp, Ki, Kd, Tf, b=b, r_deg=16.0, t_end=25.0, Ts=ts_test)
+        m_s = step_metrics(t_s, y_s, x_s, u_s, 16.0)
+        ts_res.append((ts_test, m_s))
+        print(f"    Ts={ts_test*1000:4.1f} ms: tr={m_s['tr']:.4f}s, ts={m_s['ts']:.4f}s, OS={m_s['os_pct']:.3f}%, |u|max={m_s['u_peak']:.3f}V")
+    ref_m = ts_res[0][1]
+    print(f"    Max |delta tr| vs 10 ms: {max(abs(m['tr'] - ref_m['tr']) for _, m in ts_res[1:]):.4f} s, "
+          f"max |delta ts|: {max(abs(m['ts'] - ref_m['ts']) for _, m in ts_res[1:]):.4f} s")
+
+    print("  Initial 1-DOF PI vs Tuned 2-DOF PI-D (16 deg step, Ts = 0.01 s):")
+    for tag, kp_v, ki_v, kd_v, b_v, t_sim in [
+        ("Initial 1-DOF PI (Kp=26, Ki=1, Kd=0, b=1.0)", 26.0, 1.0, 0.0, 1.0, 60.0),
+        ("Tuned 2-DOF PI-D (Kp=27, Ki=4, Kd=0, b=0.70)", Kp, Ki, Kd, b, 40.0),
+    ]:
+        t_sim_arr, y_sim_arr, x_sim_arr, u_sim_arr = simulate(
+            A_NOM, B_NOM, kp_v, ki_v, kd_v, Tf, b=b_v, r_deg=16.0, t_end=t_sim
+        )
+        m_full = step_metrics(t_sim_arr, y_sim_arr, x_sim_arr, u_sim_arr, 16.0)
+        idx25 = int(round(25.0 / TS))
+        ess25 = 16.0 - sum(y_sim_arr[idx25 - 200:idx25 + 1]) / 201.0
+        print(f"    {tag}: tr={m_full['tr']:.2f}s, ts={m_full['ts']:.2f}s, OS={m_full['os_pct']:.2f}% ({m_full['os_deg']:.3f} deg), "
+              f"ess@25s={ess25:+.4f} deg, ess@{t_sim:.0f}s={m_full['ess_deg']:+.4f} deg, |u|max={m_full['u_peak']:.2f}V, x_max={m_full['x_max_mm']:.1f}mm")
+
+    # -------------------------------------------------------------------------
+    # 6. Exact Chapter 5.3 Noise & Disturbance Numbers (eq:noise_std, 2s pulse)
+    # -------------------------------------------------------------------------
+    print("\n[7] CHAPTER 5.3 NOISE & DISTURBANCE EVALUATION (t_end=30s, pulse 0.5 rad/s^2 @ 15..17s, sigma=0.1194 deg)")
+    for cfg_name, meas_tf in [
+        ("Native 2-DOF PI-D (Kd=0, Unfiltered / Deriv-Filtered identical)", 0.0),
+        ("2-DOF PI-D + Optional Angle LPF (Tf=0.10 s)", Tf),
+    ]:
+        print(f"  -- {cfg_name} --")
+        # Noise-only
+        tn, yn, _, un = simulate(A_NOM, B_NOM, Kp, Ki, Kd, Tf, b=b, r_deg=16.0, t_end=30.0,
+                                 noise_std_deg=SIGMA_THETA_DEG, meas_lpf_tf=meas_tf, seed=42)
+        mn = ch53_metrics(tn, yn, un, 16.0, t_dist=15.0, dist_dur=2.0)
+        print(f"    Noise-only  : RMSE_post={mn['rmse_deg']:.3f} deg, u_RMS_post={mn['u_rms_post']:.3f} V, sat={mn['sat_pct']:.2f}%")
+        # Disturbance-only
+        td, yd, _, ud = simulate(A_NOM, B_NOM, Kp, Ki, Kd, Tf, b=b, r_deg=16.0, t_end=30.0,
+                                 dist_time=15.0, dist_val=DIST_ACCEL, dist_duration=2.0, meas_lpf_tf=meas_tf)
+        md = ch53_metrics(td, yd, ud, 16.0, t_dist=15.0, dist_dur=2.0)
+        print(f"    Dist-only   : peak|e|={md['peak_err_post']:.3f} deg, RMSE_post={md['rmse_deg']:.3f} deg, "
+              f"t_rec={md['t_rec']:.2f} s, u_max_post={md['u_max_post']:.2f} V, ess={md['ess_last5']:+.4f} deg")
+        # Combined
+        tc, yc, _, uc = simulate(A_NOM, B_NOM, Kp, Ki, Kd, Tf, b=b, r_deg=16.0, t_end=30.0,
+                                 dist_time=15.0, dist_val=DIST_ACCEL, dist_duration=2.0,
+                                 noise_std_deg=SIGMA_THETA_DEG, meas_lpf_tf=meas_tf, seed=42)
+        mc = ch53_metrics(tc, yc, uc, 16.0, t_dist=15.0, dist_dur=2.0)
+        print(f"    Combined    : u_max={mc['u_max']:.2f} V (post={mc['u_max_post']:.2f} V), RMSE_post={mc['rmse_deg']:.3f} deg, "
+              f"sat={mc['sat_pct']:.2f}%, u_RMS_post={mc['u_rms_post']:.3f} V (full={mc['u_rms_full']:.3f} V), "
+              f"t_rec={mc['t_rec']:.2f} s, ess={mc['ess_last5']:+.4f} deg")
+
+    if not args.no_plots:
+        generate_figures(args.out_dir)
 
 
 if __name__ == "__main__":
