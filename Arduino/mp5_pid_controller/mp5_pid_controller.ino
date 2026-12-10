@@ -30,7 +30,7 @@
  *     u_D[n] = alpha * u_D[n-1] + (Kd / (Tf + Ts)) * (e[n] - e[n-1]), alpha = Tf / (Tf + Ts)
  *              (set Tf = 0 for exact unfiltered pendulumPID.m backward difference)
  *     u_I[n] = u_I[n-1] + Ki * Ts * e[n]  (conditionally clamped on +/-24 V saturation)
- *   Defaults: Kp = 32.0 V/rad, Ki = 0.15 V/(rad*s), Kd = 0.0 V*s/rad, Tf = 0.10 s
+ *   Defaults: Kp = 32.0 V/rad, Ki = 1.00 V/(rad*s), Kd = 0.0 V*s/rad, Tf = 0.10 s
  *             (live-tunable via `p <kp> <ki> <kd> [tf]`; optional stiction `ff <V>`).
  *
  * USB Serial Protocol (115200 baud, newline-terminated, no String heap alloc):
@@ -108,7 +108,7 @@ constexpr float FF_MIN_ERR_DEG  = 0.15f;
 constexpr float DEFAULT_POT_ZERO_ADC = 512.0f;
 constexpr float DEFAULT_DEG_PER_ADC  = 340.0f / 1023.0f;  // ~0.332356 deg/LSB (Bourns 6537/6538)
 constexpr float DEFAULT_KP           = 32.0f;             // V/rad  (Chapter 5.1 / pendulumPID.m)
-constexpr float DEFAULT_KI           = 0.15f;             // V/(rad*s)
+constexpr float DEFAULT_KI           = 1.0f;              // V/(rad*s)
 constexpr float DEFAULT_KD           = 0.0f;              // V*s/rad (true PI; use `p 32 0.15 -1` for exact pendulumPID.m)
 constexpr float DEFAULT_TF           = 0.10f;             // s (Chapter 5.3.2 derivative filter; 0 = unfiltered)
 constexpr float DEFAULT_U_FF         = 0.0f;              // V
