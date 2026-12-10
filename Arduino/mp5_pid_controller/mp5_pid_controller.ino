@@ -57,9 +57,9 @@
 #define LIMIT_ACTIVE_HIGH 1
 #define LIMIT_USE_PULLUP  0
 
-// Broadcom AEAT-901x-S06 resolution (10, 12, 14, 16, or 18 bits):
-//   Verify on bench with `enc` command (1 full turn should wrap once cleanly).
-#define ENC_BITS 16
+// Broadcom AEAT-9012-S06 resolution (12-bit = 4096 counts/rev; supports 10..18 bits):
+//   Verify on bench with `enc` command (1 full turn should wrap once cleanly 0..4095).
+#define ENC_BITS 12
 
 static_assert(ENC_BITS >= 10 && ENC_BITS <= 18, "ENC_BITS must be between 10 and 18");
 
