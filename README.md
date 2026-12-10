@@ -13,7 +13,7 @@ Pendulum experiments/
 │   └── Forsøg_*.csv                  (45 wet pendulum ringdown runs)
 ├── Free Osc no Water/
 │   ├── fitFixedBlockRingdown.m       (identical copy for folder auto-detection)
-│   └── Forsøg_*.csv                  (17 dry pendulum ringdown runs)
+│   └── Forsøg_*.csv                  (12 dry pendulum ringdown runs)
 └── Voltage experiment/
     ├── fitMotorKb.m                  (Main script, USE THIS)
     ├── fitMotorInputGain_steadySpeed.m (Old incorrect version)
@@ -101,5 +101,5 @@ Estimates motor force gain `k_F`, equivalent `k_b`, electrical/total damping, an
 ## Experimental Datasets
 
 - **`Pendulum experiments/Free Oscilations/*.csv`** (45 files): In-water fixed-block pendulum ringdown runs at positions `-78 mm`, `-42 mm`, `0 mm`, `+32 mm`, `+64 mm`, `+65 mm`, `+112 mm`, `+115 mm`, and `+198 mm` (5 trials each).
-- **`Pendulum experiments/Free Osc no Water/*.csv`** (17 files): Dry (no-water) pendulum ringdown runs at `-76.5 mm` (5 trials), `0 mm` (5 trials), `+198 mm` (5 trials), plus `Forsøg_001.csv` and `Forsøg_002.csv`.
+- **`Pendulum experiments/Free Osc no Water/*.csv`** (12 files): Dry (no-water) pendulum ringdown runs at `0 mm` (5 trials) and `+198 mm` (5 trials), plus `Forsøg_001.csv` and `Forsøg_002.csv`.
 - **`Pendulum experiments/Voltage experiment/`** (5 CSV files + `Forsøg 24v.txt`): Motor step-voltage stroke tests at `8 V`, `12 V`, `16 V`, `20 V`, and `24 V`.
